@@ -17,6 +17,13 @@ case "parse":
     let showAll = arguments.contains("--all")
     run(parse: path, showAll: showAll)
 
+case "watch":
+    guard let path = arguments.dropFirst().first(where: { !$0.hasPrefix("--") }) else {
+        FileHandle.standardError.write(Data(".tex ファイルのパスを指定してください\n".utf8))
+        exit(2)
+    }
+    runWatch(path)
+
 case "-h", "--help", "help":
     print(usage)
 
@@ -42,7 +49,7 @@ func run(parse path: String, showAll: Bool) {
     exit(result.succeeded ? 0 : 1)
 }
 
-func format(_ result: LogParser.Result, showAll: Bool) -> String {
+@Sendable func format(_ result: LogParser.Result, showAll: Bool) -> String {
     var out: [String] = []
 
     let headline = result.succeeded ? "✅ ビルド成功" : "❌ ビルド失敗"
@@ -86,12 +93,55 @@ func format(_ result: LogParser.Result, showAll: Bool) -> String {
     return out.joined(separator: "\n")
 }
 
+func runWatch(_ path: String) {
+    guard FileManager.default.fileExists(atPath: path) else {
+        FileHandle.standardError.write(Data("ファイルが見つかりません: \(path)\n".utf8))
+        exit(1)
+    }
+
+    // 出力先が端末でないとき、標準出力はまとめて書き出す設定になる。
+    // 常駐して逐次報告するツールでは、ログに残らないまま溜まってしまうので
+    // 行単位で流し出すよう明示する。
+    setvbuf(stdout, nil, _IOLBF, 0)
+
+    let name = URL(fileURLWithPath: path).lastPathComponent
+    print("👀 監視中: \(name)")
+    print("   保存すると自動でビルドします。Ctrl+C で終了。\n")
+
+    let session = WatchSession(texPath: path) { event in
+        switch event {
+        case .started(let reason):
+            print("\(timestamp())  ⏳ ビルド開始（\(reason)）")
+
+        case .finished(let outcome):
+            let seconds = String(format: "%.1f", outcome.duration)
+            let passes = outcome.passes > 1 ? " / \(outcome.passes) 回通し" : ""
+            print(format(outcome.result, showAll: false))
+            print("   \(outcome.engine) \(seconds) 秒\(passes)\n")
+
+        case .failed(let message):
+            print("\(timestamp())  ⚠️  \(message)\n")
+        }
+    }
+
+    session.start()
+    // FSEvents はランループ上で配送されるため、明け渡して待つ。
+    RunLoop.main.run()
+}
+
+@Sendable func timestamp() -> String {
+    let formatter = DateFormatter()
+    formatter.dateFormat = "HH:mm:ss"
+    return formatter.string(from: Date())
+}
+
 var usage: String {
     """
     texwatch — LaTeX のログから、直すべき 1 件を取り出す
 
     使い方:
-      texwatch parse <file.log> [--all]
+      texwatch parse <file.log> [--all]     ログを 1 回だけ解析する
+      texwatch watch <file.tex>             保存を検知して自動でビルドする
 
     オプション:
       --all    行のはみ出しや欠落文字など、体裁上の指摘も全て表示する
